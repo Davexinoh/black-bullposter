@@ -9,7 +9,7 @@ import {
 import { toast } from "sonner";
 import { motion, AnimatePresence } from "framer-motion";
 import html2canvas from "html2canvas";
-import { signIn, signOut, useSession } from "next-auth/react";
+import { supabase } from "@/lib/supabase";
 
 // ============================================
 // BLACK BULLPOSTER - Core Types
@@ -273,10 +273,7 @@ function formatNumber(n: number): string {
 // MAIN APP COMPONENT
 // ============================================
 export default function BlackBullposter() {
-  // Real Auth via next-auth (X/Twitter)
-  const { data: session, status: authStatus } = useSession();
-
-  // Internal user state (derived from real session when available)
+  // Internal user state (Supabase or demo)
   const [user, setUser] = useState<User | null>(null);
   const [showUserMenu, setShowUserMenu] = useState(false);
 
@@ -388,44 +385,71 @@ export default function BlackBullposter() {
   }, [myPostCount, user?.handle]);
 
   // ============================================
-  // SYNC REAL SESSION → INTERNAL USER STATE
+  // SUPABASE AUTH (Twitter via Supabase for real X login)
   // ============================================
-  /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
-    if (authStatus === "authenticated" && session?.user) {
-      const su = session.user as { id?: string; handle?: string; name?: string | null };
-      const realUser: User = {
-        id: su.id || "real-" + Date.now(),
-        name: su.name || "X User",
-        handle: su.handle || "@xuser",
-      };
-      setUser(realUser);
+    // Get initial session
+    const getSession = async () => {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session?.user) {
+        const meta = session.user.user_metadata || {};
+        const realUser: User = {
+          id: session.user.id,
+          name: meta.full_name || meta.name || "X User",
+          handle: meta.preferred_username ? `@${meta.preferred_username}` : (meta.user_name ? `@${meta.user_name}` : "@xuser"),
+        };
+        setUser(realUser);
+        localStorage.removeItem("bb_user");
+      }
+    };
+    getSession();
 
-      // Clear demo localStorage user when real session exists
-      localStorage.removeItem("bb_user");
-    } else if (authStatus === "unauthenticated") {
-      // Only clear if we don't have a demo user selected
-      // (we keep local demo user if explicitly chosen)
-    }
-  }, [session, authStatus]);
-  /* eslint-enable react-hooks/set-state-in-effect */
+    // Listen for auth changes
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(
+      (_event, session) => {
+        if (session?.user) {
+          const meta = session.user.user_metadata || {};
+          const realUser: User = {
+            id: session.user.id,
+            name: meta.full_name || meta.name || "X User",
+            handle: meta.preferred_username ? `@${meta.preferred_username}` : (meta.user_name ? `@${meta.user_name}` : "@xuser"),
+          };
+          setUser(realUser);
+          localStorage.removeItem("bb_user");
+        } else {
+          // If no Supabase session and no demo, clear
+          if (!localStorage.getItem("bb_user")) {
+            setUser(null);
+          }
+        }
+      }
+    );
+
+    return () => subscription.unsubscribe();
+  }, []);
 
   // ============================================
-  // AUTH HELPERS (real X + demo fallback)
+  // AUTH HELPERS (Supabase real X + demo fallback)
   // ============================================
   const handleRealLogin = async () => {
     setShowUserMenu(false);
     try {
-      await signIn("twitter", { callbackUrl: "/" });
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: "twitter",
+        options: {
+          redirectTo: `${window.location.origin}/`,
+        },
+      });
+      if (error) throw error;
     } catch {
       toast.error("X login failed", {
-        description: "Check your TWITTER_CLIENT_ID / SECRET in .env",
+        description: "Check your Supabase Twitter provider settings and callback URL",
       });
     }
   };
 
   const loginAsDemo = (selectedUser: User) => {
-    // Demo mode (for testing without X credentials)
+    // Demo mode (for testing without real X credentials)
     setUser(selectedUser);
     setShowUserMenu(false);
     toast.success(`Demo mode: ${selectedUser.name.split(" ")[0]}`, {
@@ -436,10 +460,8 @@ export default function BlackBullposter() {
   const handleLogout = async () => {
     setShowUserMenu(false);
 
-    // If we have a real session, sign out properly
-    if (session) {
-      await signOut({ callbackUrl: "/" });
-    }
+    // Sign out from Supabase
+    await supabase.auth.signOut();
 
     // Always clear local state + demo storage
     setUser(null);
@@ -586,16 +608,8 @@ export default function BlackBullposter() {
   };
 
   // Track post for leaderboard (future: pull real metrics from X API)
-  // Uses the freshest user data from session when available
   const trackPostForLeaderboard = () => {
-    // Prefer live session data for accuracy with real X login
-    const activeUser: User = session?.user
-      ? {
-          id: (session.user as any).id || user?.id || `real-${Date.now()}`,
-          name: session.user.name || user?.name || "X User",
-          handle: (session.user as any).handle || user?.handle || "@xuser",
-        }
-      : user!;
+    const activeUser: User = user!;
 
     if (!activeUser) return;
 
@@ -729,9 +743,7 @@ export default function BlackBullposter() {
 
           {/* Right side — Auth + Profile */}
           <div className="flex items-center gap-4">
-            {authStatus === "loading" ? (
-              <div className="glass px-4 py-2 rounded-2xl text-xs text-white/60">Connecting to X...</div>
-            ) : !user ? (
+            {!user ? (
               <button
                 onClick={() => setShowUserMenu(true)}
                 className="btn-gold px-6 py-2.5 rounded-2xl flex items-center gap-2 text-sm font-semibold"
@@ -744,21 +756,9 @@ export default function BlackBullposter() {
                   onClick={() => setShowUserMenu(!showUserMenu)}
                   className="glass flex items-center gap-3 pl-3 pr-5 py-2 rounded-2xl border-white/10 hover:border-white/20"
                 >
-                  {/* Show real avatar when available from X */}
-                  {session?.user?.image ? (
-                    <Image
-                      src={session.user.image}
-                      alt={user.name}
-                      width={32}
-                      height={32}
-                      unoptimized
-                      className="w-8 h-8 rounded-full object-cover border border-[#facc15]/30"
-                    />
-                  ) : (
-                    <div className="w-8 h-8 rounded-full bg-[#facc15] text-[#050505] flex items-center justify-center text-sm font-black">
-                      {user.name[0]}
-                    </div>
-                  )}
+                  <div className="w-8 h-8 rounded-full bg-[#facc15] text-[#050505] flex items-center justify-center text-sm font-black">
+                    {user.name[0]}
+                  </div>
                   <div className="text-left leading-none">
                     <div className="text-sm font-semibold">{user.name}</div>
                     <div className="text-[10px] text-[#facc15] font-mono tracking-tight">{user.handle}</div>
@@ -775,46 +775,17 @@ export default function BlackBullposter() {
                       className="glass absolute right-0 mt-3 w-72 rounded-3xl p-2 border-white/10 z-50"
                     >
                       {/* Real session badge */}
-                      {session && (
-                        <div className="px-3 py-1.5 text-[10px] text-emerald-400 flex items-center gap-1 mb-1">
-                          <div className="w-1.5 h-1.5 bg-emerald-400 rounded-full" /> REAL X SESSION
-                        </div>
-                      )}
-
-                      <div className="px-3 py-2 text-xs uppercase tracking-[2px] text-white/50 border-b border-white/10 mb-1">
-                        {session ? "ACCOUNT" : "DEMO ACCOUNTS (no real login)"}
+                      <div className="px-3 py-1.5 text-[10px] text-emerald-400 flex items-center gap-1 mb-1">
+                        <div className="w-1.5 h-1.5 bg-emerald-400 rounded-full" /> REAL X SESSION (via Supabase)
                       </div>
 
-                      {!session && MOCK_USERS.map((u) => (
-                        <button
-                          key={u.id}
-                          onClick={() => loginAsDemo(u)}
-                          className="w-full flex items-center gap-3 px-3 py-2.5 rounded-2xl hover:bg-white/5 text-left"
-                        >
-                          <div className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center text-xs font-black text-[#facc15]">
-                            {u.name[0]}
-                          </div>
-                          <div>
-                            <div className="text-sm">{u.name}</div>
-                            <div className="text-xs text-white/60 font-mono">{u.handle}</div>
-                          </div>
-                        </button>
-                      ))}
+                      <div className="px-3 py-2 text-xs uppercase tracking-[2px] text-white/50 border-b border-white/10 mb-1">
+                        ACCOUNT
+                      </div>
 
-                      <div className="h-px bg-white/10 my-2 mx-2" />
-
-                      {!session ? (
-                        <button
-                          onClick={handleRealLogin}
-                          className="w-full btn-gold flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl text-sm font-semibold mb-1"
-                        >
-                          <X className="w-4 h-4" /> SIGN IN WITH REAL X
-                        </button>
-                      ) : (
-                        <div className="px-3 py-1 text-xs text-white/60">
-                          Signed in as {session.user?.handle || session.user?.name}
-                        </div>
-                      )}
+                      <div className="px-3 py-1 text-xs text-white/60">
+                        Signed in as {user.handle}
+                      </div>
 
                       {user && myPostCount > 0 && (
                         <div className="px-3 pt-1 pb-2 text-[11px] text-[#facc15]/80 font-mono tracking-tight">
@@ -822,11 +793,13 @@ export default function BlackBullposter() {
                         </div>
                       )}
 
+                      <div className="h-px bg-white/10 my-2 mx-2" />
+
                       <button
                         onClick={handleLogout}
                         className="w-full flex items-center gap-2 px-3 py-2 text-sm text-red-400 hover:bg-red-500/10 rounded-2xl"
                       >
-                        <LogOut className="w-4 h-4" /> {session ? "Sign out of X" : "Clear demo"}
+                        <LogOut className="w-4 h-4" /> Sign out of X
                       </button>
                     </motion.div>
                   )}

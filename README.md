@@ -48,23 +48,22 @@ You can still use the **demo accounts** while setting this up.
 
 ## Next (Roadmap)
 
-- [x] Real X OAuth using Auth.js
+- [x] Real X OAuth using Supabase Auth (simpler Twitter login)
+- [x] Deployed to Vercel
 - [ ] Real AI-powered text generation (Grok preferred)
 - [ ] Real meme image generation (Flux or similar)
 - [ ] Proper database + tracked posts (Neon)
-- [ ] Production polish + Vercel deploy
 
 ## Deploy to Vercel
 
 1. Push to GitHub
 2. Import project on Vercel
-3. Add the same env vars from `.env.local`:
-   - `TWITTER_CLIENT_ID`
-   - `TWITTER_CLIENT_SECRET`
-   - `NEXTAUTH_SECRET`
-   - `NEXTAUTH_URL` = your production domain (e.g. https://yourapp.vercel.app)
-4. Update your X app's callback URLs to include the production domain
-5. Deploy
+3. Add env vars for Supabase (Twitter auth):
+   - `NEXT_PUBLIC_SUPABASE_URL`
+   - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+4. In Supabase: enable Twitter provider with your X Client ID/Secret.
+5. In X developer portal: set callback to your Supabase callback URL (https://<project>.supabase.co/auth/v1/callback)
+6. Deploy
 
 The app is fully static + serverless ready.
 
